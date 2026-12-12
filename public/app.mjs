@@ -9,6 +9,94 @@ let busy = false;
 let revision = 0;
 let connectionModeInitialized = false;
 let cameraToRemove = '';
+let page = 'main';
+let mainSelection = '';
+let transitionDirty = false;
+let backgroundDirty = false;
+let audioState = null;
+let audioLoading = false;
+const desk = () => state.desk || {};
+const mainScenes = () => (desk().scenes || []).filter((name) => !(state.banks || []).includes(name));
+const actualPreviewKey = () => state.prepared && state.prepared.sceneName === desk().previewScene ? state.prepared.id : (desk().previewScene || '');
+function selectOptions(select, values, placeholder) {
+  const key = JSON.stringify([values, placeholder]);
+  if (select.dataset.options === key) return;
+  const old = select.value;
+  const options = placeholder !== undefined ? [new Option(placeholder, '')] : [];
+  for (const value of values) options.push(new Option(value, value));
+  select.replaceChildren(...options);
+  if (values.includes(old)) select.value = old;
+  select.dataset.options = key;
+}
+function setPage(value) {
+  page = value;
+  el('nav-main').setAttribute('aria-pressed', String(page === 'main'));
+  el('nav-match').setAttribute('aria-pressed', String(page === 'match'));
+  el('main-page').hidden = page !== 'main';
+  el('match-page').hidden = page !== 'match';
+  el('main-sidebar').hidden = page !== 'main';
+  el('match-sidebar').hidden = page !== 'match';
+  renderDesk();
+  renderMonitors();
+  renderButtons();
+  if (page === 'main' && state.connected) refreshAudioList();
+}
+el('nav-main').addEventListener('click', () => setPage('main'));
+el('nav-match').addEventListener('click', () => setPage('match'));
+function renderDesk() {
+  const d = desk();
+  const names = mainScenes();
+  if (!names.includes(mainSelection)) mainSelection = names.includes(d.previewScene) ? d.previewScene : (names[0] || '');
+  const list = el('main-scenes');
+  const key = JSON.stringify([names, state.program, d.previewScene, mainSelection]);
+  if (list.dataset.key !== key) {
+    const buttons = names.map((name) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'scene-button';
+      button.classList.toggle('on-program', state.program === name);
+      button.classList.toggle('on-preview', d.previewScene === name);
+      button.setAttribute('aria-pressed', String(mainSelection === name));
+      const label = document.createElement('span');
+      label.textContent = name;
+      const tag = document.createElement('small');
+      tag.textContent = state.program === name ? 'PROGRAM' : d.previewScene === name ? 'PREVIEW' : 'SCENE';
+      button.append(label, tag);
+      button.addEventListener('click', () => { mainSelection = name; renderDesk(); renderButtons(); });
+      return button;
+    });
+    if (!buttons.length) {
+      const empty = document.createElement('p');
+      empty.className = 'help';
+      empty.textContent = state.connected ? 'OBSシーンがありません' : 'OBSに接続するとシーンが表示されます';
+      buttons.push(empty);
+    }
+    list.replaceChildren(...buttons);
+    list.dataset.key = key;
+  }
+  el('main-scene-count').textContent = names.length + ' シーン';
+  const transition = el('transition-select');
+  selectOptions(transition, d.transitions || []);
+  if (!transitionDirty || !(d.transitions || []).includes(transition.value)) {
+    transition.value = d.transitionName || '';
+    el('transition-duration').value = d.transitionDuration || 300;
+    transitionDirty = false;
+  }
+  const background = el('background-scene');
+  const backgrounds = [...names];
+  if (state.backgroundScene && !backgrounds.includes(state.backgroundScene)) backgrounds.push(state.backgroundScene);
+  selectOptions(background, backgrounds, 'なし / 標準マップ枠');
+  if (!backgroundDirty) background.value = state.backgroundScene || '';
+  el('studio-toggle').textContent = d.studioModeEnabled ? 'スタジオモード ON' : 'スタジオモード OFF';
+  el('studio-toggle').setAttribute('aria-pressed', String(!!d.studioModeEnabled));
+  el('stream-status').textContent = d.streaming ? 'LIVE' : 'OFFLINE';
+  el('stream-status').classList.toggle('active', !!d.streaming);
+  el('stream-toggle').textContent = d.streaming ? '配信停止' : '配信開始';
+  el('record-status').textContent = d.recording ? (d.recordPaused ? 'PAUSED' : 'REC') : 'STOP';
+  el('record-status').classList.toggle('active', !!d.recording);
+  el('record-toggle').textContent = d.recording ? '録画停止' : '録画開始';
+  el('record-pause').textContent = d.recordPaused ? '録画再開' : '一時停止';
+}
 
 async function api(path, data) {
   const options = { headers: { 'X-EGK-Switcher': '1' } };
@@ -61,11 +149,6 @@ function edit(layout, sources) {
   }
   renderEditor();
 }
-function matchingPreview() {
-  return state.prepared?.layout === draft.layout &&
-    (!layouts[draft.layout].mapFirst || state.prepared.mapFit === draft.mapFit) &&
-    draft.sources.every((id, index) => state.prepared.sources[index] === id);
-}
 function renderButtons() {
   const ready = state.connected && !state.switchingCollection && !busy;
   el('open-input').disabled = !ready || state.cameras.length >= 6;
@@ -74,7 +157,25 @@ function renderButtons() {
   const layout = layouts[draft.layout];
   const complete = layout.allowEmpty ? selected.length >= 2 : selected.length === layout.slots.length;
   el('prepare').disabled = !ready || !complete || new Set(selected).size !== selected.length;
-  el('take').disabled = !ready || !matchingPreview();
+  const d = desk();
+  const staleBackground = (state.banks || []).includes(d.previewScene) &&
+    ((state.bankBackgrounds || {})[d.previewScene] || '') !== (state.backgroundScene || '');
+  el('take').disabled = !ready || !d.studioModeEnabled || !d.previewScene || d.previewScene === state.program || staleBackground;
+  el('take').title = staleBackground ? '共通背景が変更されています。試合をプレビューし直してください' : '';
+  el('main-prepare').disabled = !ready || !mainSelection || mainSelection === state.program;
+  el('transition-select').disabled = !ready || !d.transitions?.length;
+  el('transition-duration').disabled = !ready || (!transitionDirty && d.transitionFixed);
+  el('apply-transition').disabled = !ready || !el('transition-select').value;
+  el('studio-toggle').disabled = !ready;
+  el('background-scene').disabled = !ready;
+  el('apply-background').disabled = !ready || el('background-scene').value === (state.backgroundScene || '');
+  el('stream-toggle').disabled = !ready;
+  el('record-toggle').disabled = !ready;
+  el('record-pause').disabled = !ready || !d.recording;
+  el('audio-refresh').disabled = !ready || audioLoading;
+  el('audio-source').disabled = !ready || audioLoading;
+  for (const id of ['audio-volume', 'audio-mute', 'audio-apply']) el(id).disabled = !ready || audioLoading || !audioState;
+  for (const button of el('main-scenes').querySelectorAll('button')) button.disabled = !ready;
   el('disconnect').disabled = (!state.connected && !state.reconnecting) || busy;
 }
 function svgNode(tag, attrs) {
@@ -203,16 +304,25 @@ function clearImage(img) {
 function renderMonitors() {
   const live = el('live-image');
   const preview = el('preview-image');
+  const d = desk();
+  const key = actualPreviewKey();
   if (!state.program || live.dataset.key !== state.program) clearImage(live);
-  if (!matchingPreview() || preview.dataset.key !== state.prepared.id) clearImage(preview);
-  el('program-label').textContent = state.programShot ? layouts[state.programShot.layout].name : (state.program || '送出画面');
-  el('preview-label').textContent = matchingPreview() ? (preview.hidden ? 'OBSでプレビューを確認' : '送出準備完了') : '配置を編集中';
-  el('preview-plan').hidden = !preview.hidden;
+  if (!key || preview.dataset.key !== key) clearImage(preview);
+  el('program-label').textContent = layouts[state.programShot?.layout]?.name || state.program || '送出画面';
+  const preparedLabel = layouts[state.prepared?.layout]?.name;
+  el('preview-label').textContent = d.previewScene
+    ? (preparedLabel ? preparedLabel + ' / ' : '') + d.previewScene
+    : 'OBSプレビュー未設定';
+  el('preview-image').hidden = !key || !preview.hasAttribute('src');
+  el('preview-plan').hidden = page !== 'match' || !!d.previewScene;
+  el('preview-empty').hidden = !preview.hidden || !el('preview-plan').hidden;
+  el('preview-empty').textContent = d.previewScene ? 'プレビュー画像を取得中' : 'プレビューに反映すると表示';
   el('live-empty').hidden = !live.hidden;
   el('live-empty').textContent = state.connected ? '送出画面を取得中' : 'OBSに接続すると表示';
 }
 function storeState(next) {
   const changed = state.collection !== next.collection;
+  const reconnected = state.connected !== next.connected;
   const cameraChange = JSON.stringify(state.cameras) !== JSON.stringify(next.cameras) || state.connected !== next.connected;
   state = next;
   if (!connectionModeInitialized && Number.isInteger(state.defaultObsPort)) {
@@ -227,7 +337,14 @@ function storeState(next) {
   const badge = el('connection-state');
   badge.lastChild.textContent = state.switchingCollection ? 'OBS 切り替え中' : state.connected ? 'OBS 接続済み' : state.reconnecting ? 'OBS 再接続中' : 'OBS 未接続';
   badge.classList.toggle('connected', state.connected && !state.switchingCollection);
-  if (changed) draft = savedDraft();
+  if (changed) { draft = savedDraft(); mainSelection = ''; transitionDirty = false; backgroundDirty = false; }
+  if (changed || reconnected) {
+    audioState = null;
+    clearAudio();
+    selectOptions(el('audio-source'), [], '音源を選択');
+    if (next.connected && page === 'main') refreshAudioList();
+  }
+  renderDesk();
   if (changed || cameraChange) {
     fillSlots();
     renderCameras();
@@ -251,9 +368,11 @@ async function run(action, data, { errorTarget, success, dialog } = {}) {
     storeState(await api(action, data));
     if (dialog) dialog.close();
     if (success) note(success);
+    return true;
   } catch (error) {
     if (errorTarget) errorTarget.textContent = error.message;
     else note(error.message, true);
+    return false;
   } finally {
     busy = false;
     if (submit) submit.disabled = false;
@@ -413,15 +532,99 @@ syncForm.addEventListener('submit', async (event) => {
     el('sync-calculate').disabled = syncRows.length < 2;
   }
 });
-el('prepare').addEventListener('click', () => run('preview', { ...draft }, { success: '次の画面を準備しました' }));
+el('prepare').addEventListener('click', () => run('preview', { ...draft }, { success: 'OBSのプレビューに反映しました' }));
+el('main-prepare').addEventListener('click', () => run('main-preview', { sceneName: mainSelection }, { success: 'OBSのプレビューに反映しました' }));
 el('take').addEventListener('click', () => {
-  if (matchingPreview()) run('take', { id: state.prepared.id }, { success: 'OBSの送出画面を切り替えました' });
+  const target = desk().previewScene;
+  if (target && target !== state.program) run('take', {
+    sceneName: target, id: state.prepared?.sceneName === target ? state.prepared.id : undefined,
+  }, { success: 'OBSの送出画面を切り替えました' });
 });
+el('background-scene').addEventListener('change', () => { backgroundDirty = true; renderButtons(); });
+el('apply-background').addEventListener('click', async () => {
+  const value = el('background-scene').value;
+  if (await run('background', { sceneName: value }, { success: '共通背景を保存しました。次のプレビューから適用されます' })) {
+    backgroundDirty = false;
+    renderDesk(); renderButtons();
+  }
+});
+for (const id of ['transition-select', 'transition-duration']) el(id).addEventListener('input', () => {
+  transitionDirty = true; renderButtons();
+});
+el('apply-transition').addEventListener('click', async () => {
+  const value = el('transition-select').value;
+  const duration = el('transition-duration').valueAsNumber;
+  const fixed = value === desk().transitionName && desk().transitionFixed;
+  if (await run('obs-control', { command: 'transition', value, duration: fixed ? undefined : duration }, { success: 'トランジションを更新しました' })) {
+    transitionDirty = false; renderDesk(); renderButtons();
+  }
+});
+el('studio-toggle').addEventListener('click', () => run('obs-control', { command: 'studio', value: !desk().studioModeEnabled }, { success: 'スタジオモードを更新しました' }));
+el('stream-toggle').addEventListener('click', () => {
+  const active = desk().streaming;
+  if (confirm(active ? 'OBSの配信を停止しますか？' : 'OBSの配信を開始しますか？')) run('obs-control', { command: active ? 'stopStream' : 'startStream' }, { success: '配信状態を更新しました' });
+});
+el('record-toggle').addEventListener('click', () => {
+  const active = desk().recording;
+  if (confirm(active ? '録画を停止しますか？' : '録画を開始しますか？')) run('obs-control', { command: active ? 'stopRecord' : 'startRecord' }, { success: '録画状態を更新しました' });
+});
+el('record-pause').addEventListener('click', () => run('obs-control', { command: desk().recordPaused ? 'resumeRecord' : 'pauseRecord' }, { success: '録画状態を更新しました' }));
+function clearAudio() {
+  audioState = null;
+  el('audio-db').textContent = '—';
+  el('audio-mute').textContent = 'ミュート';
+  el('audio-error').textContent = '';
+}
+async function refreshAudioList() {
+  if (!state.connected || audioLoading || page !== 'main') return;
+  audioLoading = true;
+  renderButtons();
+  const collection = state.collection;
+  try {
+    const { inputs } = await api('inputs');
+    if (!state.connected || state.collection !== collection) return;
+    selectOptions(el('audio-source'), inputs.map(({ inputName }) => inputName), '音源を選択');
+    if (el('audio-source').value) await updateAudio({}, true);
+  } catch (error) {
+    el('audio-error').textContent = error.message;
+  } finally {
+    audioLoading = false;
+    renderButtons();
+  }
+}
+async function updateAudio(change = {}, internal = false) {
+  const inputName = el('audio-source').value;
+  if (!state.connected || !inputName || (!internal && (audioLoading || busy))) return;
+  const expected = state.collection;
+  const wasLoading = audioLoading;
+  audioLoading = true;
+  renderButtons();
+  try {
+    const result = await api('audio', { inputName, ...change });
+    if (!state.connected || expected !== state.collection || el('audio-source').value !== inputName) return;
+    audioState = result;
+    el('audio-volume').value = Math.max(-100, Math.min(0, Math.round(result.volumeDb)));
+    el('audio-db').textContent = result.volumeDb.toFixed(1) + ' dB';
+    el('audio-mute').textContent = result.muted ? 'ミュート解除' : 'ミュート';
+    el('audio-error').textContent = '';
+  } catch (error) {
+    clearAudio();
+    el('audio-error').textContent = '音声を取得できません: ' + error.message;
+  } finally {
+    audioLoading = wasLoading;
+    renderButtons();
+  }
+}
+el('audio-source').addEventListener('change', () => { clearAudio(); renderButtons(); updateAudio(); });
+el('audio-refresh').addEventListener('click', refreshAudioList);
+el('audio-volume').addEventListener('input', () => { el('audio-db').textContent = el('audio-volume').value + ' dB'; });
+el('audio-mute').addEventListener('click', () => { if (audioState) updateAudio({ muted: !audioState.muted }); });
+el('audio-apply').addEventListener('click', () => { if (audioState) updateAudio({ volumeDb: el('audio-volume').valueAsNumber }); });
 document.addEventListener('keydown', (event) => {
   if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       document.querySelector('dialog[open]') || event.target.closest('input,select,textarea,[contenteditable]')) return;
   const enter = event.key === 'Enter' && !event.target.closest('button,a');
-  const button = event.key.toLowerCase() === 'p' ? el('prepare') : enter ? el('take') : null;
+  const button = event.key.toLowerCase() === 'p' ? el(page === 'match' ? 'prepare' : 'main-prepare') : enter ? el('take') : null;
   if (!button || button.disabled) return;
   event.preventDefault();
   button.click();
@@ -442,11 +645,11 @@ async function poll() {
     const next = await api('state');
     if (before !== revision) return;
     storeState(next);
-    if (!next.connected || (!next.program && !next.prepared)) return;
+    if (!next.connected || (!next.program && !next.desk?.previewScene)) return;
     const frames = await api('monitors');
     if (before !== revision) return;
     if (frames.programScene === state.program) showFrame('live-image', frames.live, state.program);
-    if (matchingPreview() && frames.previewId === state.prepared.id) showFrame('preview-image', frames.preview, state.prepared.id);
+    if (actualPreviewKey() && frames.previewId === actualPreviewKey()) showFrame('preview-image', frames.preview, actualPreviewKey());
     renderMonitors();
   } catch (error) {
     if (before === revision) {
@@ -460,5 +663,6 @@ async function poll() {
 fillSlots();
 renderCameras();
 renderEditor();
+setPage('main');
 poll();
 setInterval(poll, 1350);

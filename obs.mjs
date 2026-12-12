@@ -6,7 +6,9 @@ function hash(value) {
 
 function checked(request, reply) {
   if (!reply?.requestStatus?.result) {
-    throw new Error(`OBS ${request} に失敗しました（${reply?.requestStatus?.code ?? '応答なし'}）`);
+    const code = reply?.requestStatus?.code;
+    const message = code === 601 ? '：同じ名前のOBSソース・シーン・グループがすでにあります' : '';
+    throw new Error(`OBS ${request} に失敗しました（${code ?? '応答なし'}）${message}`);
   }
   return reply.responseData ?? {};
 }
@@ -37,7 +39,7 @@ export class ObsConnection {
         const { op, d } = JSON.parse(data);
         if (op === 0) {
           const auth = d.authentication;
-          const identify = { rpcVersion: 1, eventSubscriptions: 1 | 2 | 4 };
+          const identify = { rpcVersion: 1, eventSubscriptions: 1 | 2 | 4 | 8 | 16 | 64 | 1024 };
           if (auth) identify.authentication = hash(hash(password + auth.salt) + auth.challenge);
           socket.send(JSON.stringify({ op: 1, d: identify }));
         }
@@ -100,12 +102,12 @@ export class ObsConnection {
   }
 
   async batch(commands) {
-    if (!commands.length) return;
+    if (!commands.length) return [];
     const response = await this.exchange(8, {
       haltOnFailure: true,
       executionType: 0,
       requests: commands.map(([requestType, requestData]) => ({ requestType, requestData })),
     });
-    for (const [index, command] of commands.entries()) checked(command[0], response.results[index]);
+    return commands.map((command, index) => checked(command[0], response.results[index]));
   }
 }

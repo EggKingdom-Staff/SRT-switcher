@@ -18,12 +18,23 @@
   </header>
   <div class="workspace">
     <aside class="sidebar">
+      <nav class="page-nav" aria-label="操作モード">
+        <span class="nav-caption">CONTROL</span>
+        <button type="button" id="nav-main" class="nav-button" aria-pressed="true"><span>01</span> メイン</button>
+        <button type="button" id="nav-match" class="nav-button" aria-pressed="false"><span>02</span> 試合</button>
+      </nav>
+      <div id="match-sidebar" hidden>
       <div class="section-head">
         <h2>映像入力</h2><span id="input-count" class="count">0 / 6</span>
       </div>
       <div id="camera-list" class="camera-list"></div>
       <button type="button" id="open-input" class="add" disabled>＋ 映像を登録</button>
       <button type="button" id="open-sync" class="add sync-open" disabled>同期調整</button>
+      </div>
+      <div id="main-sidebar" class="sidebar-info">
+        <span class="nav-caption">OBS CONTROL</span>
+        <p>既存のシーン・配信・録画を操作</p>
+      </div>
     </aside>
     <main>
       <section class="monitors" aria-label="映像モニター">
@@ -39,10 +50,47 @@
           <div class="screen" id="preview-screen">
             <img id="preview-image" alt="OBSのプレビューシーン" hidden>
             <div class="preview-plan" id="preview-plan" aria-hidden="true"></div>
+            <p id="preview-empty" class="monitor-empty">OBSのプレビュー画面</p>
           </div>
         </article>
       </section>
-      <section class="controls" aria-label="切り替え操作">
+      <section class="desk-bar" aria-label="共通の切り替え操作">
+        <div class="desk-field"><label for="transition-select">トランジション</label><select id="transition-select" disabled></select></div>
+        <div class="desk-field duration-field"><label for="transition-duration">時間 (ms)</label><input id="transition-duration" type="number" min="50" max="20000" value="300" disabled></div>
+        <button id="apply-transition" type="button" disabled>適用</button>
+        <button id="studio-toggle" type="button" disabled>スタジオモード</button>
+        <button id="take" type="button" disabled>TAKE <kbd>Enter</kbd></button>
+      </section>
+      <section id="main-page" class="main-page" aria-label="OBS操作">
+        <div class="controls">
+          <div class="section-head"><h2>OBS シーン</h2><span class="count" id="main-scene-count"></span></div>
+          <p class="help">シーンを選んでプレビューへ。TAKEで送出します。</p>
+          <div id="main-scenes" class="scene-list"></div>
+          <div class="send"><button id="main-prepare" type="button" disabled>プレビューに反映 <kbd>P</kbd></button></div>
+        </div>
+        <div class="desk-grid">
+          <section class="controls">
+            <div class="section-head"><h2>配信・録画</h2></div>
+            <div class="output-row"><div><span id="stream-status" class="output-status">OFFLINE</span><small>配信</small></div><button id="stream-toggle" type="button" disabled>配信開始</button></div>
+            <div class="output-row"><div><span id="record-status" class="output-status">STOP</span><small>録画</small></div><div class="output-buttons"><button id="record-pause" type="button" disabled>一時停止</button><button id="record-toggle" type="button" disabled>録画開始</button></div></div>
+          </section>
+          <section class="controls audio-control">
+            <div class="section-head"><h2>音声操作</h2><button type="button" id="audio-refresh" class="quiet small" disabled>更新</button></div>
+            <label for="audio-source">OBS音源</label><select id="audio-source" disabled><option value="">音源を選択</option></select>
+            <div class="audio-row"><label for="audio-volume">音量 (dB)</label><output id="audio-db">—</output></div>
+            <input type="range" id="audio-volume" min="-100" max="0" step="1" value="-20" disabled>
+            <div class="output-buttons"><button id="audio-mute" type="button" disabled>ミュート</button><button id="audio-apply" type="button" disabled>音量適用</button></div>
+            <p id="audio-error" class="help" aria-live="polite"></p>
+          </section>
+        </div>
+      </section>
+      <section id="match-page" class="controls" aria-label="試合切り替え操作" hidden>
+        <div class="background-config">
+          <label for="background-scene">共通背景（OBSシーン）</label>
+          <select id="background-scene" disabled><option value="">なし / 標準マップ枠</option></select>
+          <button type="button" id="apply-background" disabled>背景を保存</button>
+          <p class="help">全レイアウトの最背面に配置。次のプレビューから適用します。</p>
+        </div>
         <div class="section-head"><h2>レイアウト</h2></div>
         <div id="layout-list" class="layouts"></div>
         <div id="slots" class="slots"></div>
@@ -51,7 +99,6 @@
         </label>
         <div class="send">
           <button id="prepare" type="button" disabled>プレビューに反映 <kbd>P</kbd></button>
-          <button id="take" type="button" disabled>TAKE <kbd>Enter</kbd></button>
         </div>
       </section>
       <p id="message" class="message" aria-live="polite"></p>
