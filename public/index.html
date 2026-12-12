@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>EGK SRT Switcher</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">EGK</span><h1>SRT Switcher</h1></div>
+    <div class="connection">
+      <span id="connection-state" class="pill"><i></i>OBS 未接続</span>
+      <button id="open-connect" type="button" class="quiet">接続設定</button>
+    </div>
+  </header>
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="section-head">
+        <h2>映像入力</h2><span id="input-count" class="count">0 / 6</span>
+      </div>
+      <div id="camera-list" class="camera-list"></div>
+      <button type="button" id="open-input" class="add" disabled>＋ 映像を登録</button>
+      <button type="button" id="open-sync" class="add sync-open" disabled>同期調整</button>
+    </aside>
+    <main>
+      <section class="monitors" aria-label="映像モニター">
+        <article class="monitor live">
+          <header><h2><i></i>PROGRAM</h2><span id="program-label">送出画面</span></header>
+          <div class="screen">
+            <img id="live-image" alt="OBSの送出シーン" hidden>
+            <p id="live-empty" class="monitor-empty">OBSに接続すると表示</p>
+          </div>
+        </article>
+        <article class="monitor preview">
+          <header><h2><i></i>PREVIEW</h2><span id="preview-label">次の画面</span></header>
+          <div class="screen" id="preview-screen">
+            <img id="preview-image" alt="OBSのプレビューシーン" hidden>
+            <div class="preview-plan" id="preview-plan" aria-hidden="true"></div>
+          </div>
+        </article>
+      </section>
+      <section class="controls" aria-label="切り替え操作">
+        <div class="section-head"><h2>レイアウト</h2></div>
+        <div id="layout-list" class="layouts"></div>
+        <div id="slots" class="slots"></div>
+        <label class="map-fit" id="map-fit" hidden>マップの表示
+          <select id="map-view"><option value="fill">枠いっぱい</option><option value="fit">全体表示</option></select>
+        </label>
+        <div class="send">
+          <button id="prepare" type="button" disabled>プレビューに反映 <kbd>P</kbd></button>
+          <button id="take" type="button" disabled>TAKE <kbd>Enter</kbd></button>
+        </div>
+      </section>
+      <p id="message" class="message" aria-live="polite"></p>
+    </main>
+  </div>
+
+  <dialog id="connect-dialog">
+    <form id="connect-form">
+      <header><h2>OBSに接続</h2><button type="button" data-close aria-label="閉じる">×</button></header>
+      <label>WebSocketポート<input name="port" type="number" min="1" max="65535" value="4455" required></label>
+      <label>WebSocketパスワード<input name="password" type="password" maxlength="1024" autocomplete="off"></label>
+      <p id="connect-help" class="help">OBSの「ツール → WebSocketサーバー設定」で確認できます。</p>
+      <p class="error" id="connect-error" aria-live="polite"></p>
+      <footer><button id="disconnect" type="button">接続を解除</button><button type="submit" class="primary">接続</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="input-dialog">
+    <form id="input-form">
+      <header><h2>映像を登録</h2><button type="button" data-close aria-label="閉じる">×</button></header>
+      <label>入力方法
+        <select name="mode"><option value="existing">既存のOBSソース</option><option value="srt">SRT URLを追加</option></select>
+      </label>
+      <div id="existing-fields" class="fields">
+        <label>OBSソース<select name="existing" required></select></label>
+        <label class="checkbox"><input type="checkbox" name="keep" checked>既存SRTに接続維持の設定を適用</label>
+        <p class="help">設定が変わると受信が一度開き直る場合があります。</p>
+      </div>
+      <div id="srt-fields" class="fields" hidden>
+        <label>OBSソース名<input name="source" maxlength="64" placeholder="camera1"></label>
+        <label>SRT受信用URL<input name="url" type="password" placeholder="srt://…" maxlength="4096" autocomplete="off"></label>
+        <label class="checkbox"><input type="checkbox" name="hardware">ハードウェアデコードを使う</label>
+      </div>
+      <label>操作画面での表示名<input name="label" maxlength="64" placeholder="観戦カメラ A"></label>
+      <p class="error" id="input-error" aria-live="polite"></p>
+      <footer><button type="button" data-close>閉じる</button><button type="submit" class="primary">登録</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="sync-dialog">
+    <form id="sync-form">
+      <header><h2>同期調整</h2><button type="button" data-close aria-label="閉じる">×</button></header>
+      <p class="help">「全入力比較」をOBSで録画し、同じ動きが見えたフレーム番号を入力してください。追加遅延は直接入力もできます。</p>
+      <div class="sync-table-wrap">
+        <table class="sync-table">
+          <thead><tr><th scope="col">入力</th><th scope="col">見えたフレーム</th><th scope="col">追加遅延 (ms)</th></tr></thead>
+          <tbody id="sync-table"></tbody>
+        </table>
+      </div>
+      <div class="sync-calculate"><label for="sync-fps">録画FPS<input type="number" id="sync-fps" min="1" max="240" step="any" value="60"></label>
+        <button type="button" id="sync-calculate">フレームから計算</button>
+      </div>
+      <p class="help">適用するとOBSの該当ソースの映像と音声に反映されます。補正を外すには追加遅延を0にします。</p>
+      <p class="error" id="sync-error" aria-live="polite"></p>
+      <footer><button type="button" data-close>閉じる</button><button type="submit" class="primary">OBSに適用</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="camera-dialog">
+    <form id="camera-form">
+      <header><h2>映像入力</h2><button type="button" data-close aria-label="閉じる">×</button></header>
+      <p id="camera-label"></p>
+      <p class="help">操作パネルの登録を外します。OBS上の映像ソースは引き続き使えます。</p>
+      <p class="error" id="camera-error" aria-live="polite"></p>
+      <footer><button type="button" data-close>閉じる</button><button type="submit">登録を外す</button></footer>
+    </form>
+  </dialog>
+</body>
+</html>
