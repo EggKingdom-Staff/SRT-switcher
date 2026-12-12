@@ -52,6 +52,7 @@ let program = '';
 let prepared = null;
 let programShot = null;
 let pendingWrite = Promise.resolve();
+const backgroundChecks = new Map();
 let screenshots = { key: '', task: null, time: 0 };
 let reconnectPlan = null;
 let reconnectTimer;
@@ -144,8 +145,95 @@ function setProgram(name) {
   if (prepared?.sceneName === name) prepared = null;
   resetMonitors();
 }
+// OBS index 0 is the bottom of the Sources list. Restore only the managed
+// background item, keeping every other source in its existing relative order.
+async function enforceBackgroundBottom(sceneName, record, expected, required = false) {
+  if (!record) return;
+  guard(expected);
+  const { sceneItems } = await obs.call('GetSceneItemList', { sceneName });
+  guard(expected);
+  let item = sceneItems.find(({ sceneItemId, sourceName }) => sceneItemId === record.id && sourceName === record.name);
+  if (!item) {
+    const matches = sceneItems.filter(({ sourceName }) => sourceName === record.name);
+    if (matches.length === 1) item = matches[0];
+  }
+  if (!item) {
+    if (required) throw new Error('共通背景がOBSにありません。再度プレビューに反映してください');
+    return;
+  }
+  const target = { sceneName, sceneItemId: item.sceneItemId };
+  // GetSceneItemList already contains the index; use a separate request only for older implementations.
+  const sceneItemIndex = Number.isInteger(item.sceneItemIndex) ? item.sceneItemIndex :
+    (await obs.call('GetSceneItemIndex', target)).sceneItemIndex;
+  guard(expected);
+  if (sceneItemIndex !== 0) {
+    await obs.call('SetSceneItemIndex', { ...target, sceneItemIndex: 0 });
+    guard(expected);
+    resetMonitors();
+    if (required) {
+      const verified = await obs.call('GetSceneItemIndex', target);
+      guard(expected);
+      if (verified.sceneItemIndex !== 0) throw new Error('共通背景を最背面に移動できませんでした。もう一度プレビューしてください');
+    }
+  }
+}
+
+function clearBackgroundChecks() {
+  for (const check of backgroundChecks.values()) clearTimeout(check.timer);
+  backgroundChecks.clear();
+}
+function queueBackgroundCheck(sceneName) {
+  if (!obs.ready || switchingCollection) return;
+  const profile = profiles.get(collection);
+  if (!profile?.banks.includes(sceneName) || !profile.backgroundItems?.[sceneName]) return;
+  const existing = backgroundChecks.get(sceneName);
+  if (existing) {
+    if (existing.running) existing.again = true;
+    return;
+  }
+  const check = { expected: session, running: false, again: false };
+  backgroundChecks.set(sceneName, check);
+  // Coalesce OBS reorder bursts and wait for any in-progress layout operation.
+  check.timer = setTimeout(() => {
+    if (backgroundChecks.get(sceneName) !== check) return;
+    const task = pendingWrite.then(async () => {
+      if (check.expected !== session || !obs.ready || switchingCollection) return;
+      check.running = true;
+      const current = profiles.get(collection);
+      if (current?.banks.includes(sceneName)) {
+        await enforceBackgroundBottom(sceneName, current.backgroundItems?.[sceneName], check.expected);
+      }
+    }).catch((error) => {
+      if (check.expected === session && obs.ready) console.warn('共通背景の順序確認:', error.message);
+    }).finally(() => {
+      if (backgroundChecks.get(sceneName) !== check) return;
+      backgroundChecks.delete(sceneName);
+      if (check.again) queueBackgroundCheck(sceneName);
+    });
+    pendingWrite = task;
+  }, 75);
+}
+function queueAllBackgroundChecks() {
+  const profile = profiles.get(collection);
+  for (const name of profile?.banks || []) queueBackgroundCheck(name);
+}
+function handleBackgroundOrderEvent(event, data) {
+  const name = data?.sceneName;
+  const record = profiles.get(collection)?.backgroundItems?.[name];
+  if (!record) return;
+  if (event === 'SceneItemListReindexed') {
+    const item = data.sceneItems?.find(({ sceneItemId }) => sceneItemId === record.id);
+    // OBS emits the same event after our own reorder; a correct order needs no write.
+    if (!item || item.sceneItemIndex !== 0) queueBackgroundCheck(name);
+  } else if (event === 'SceneItemCreated' &&
+    (data.sceneItemIndex === 0 || data.sceneItemIndex === undefined || data.sourceName === record.name)) {
+    queueBackgroundCheck(name);
+  }
+}
+
 obs.onDisconnect = () => {
   session += 1;
+  clearBackgroundChecks();
   collection = '';
   switchingCollection = false;
   program = '';
@@ -158,6 +246,7 @@ obs.onDisconnect = () => {
 obs.onEvent = (event, data) => {
   if (event === 'CurrentSceneCollectionChanging' || event === 'CurrentSceneCollectionChanged') {
     session += 1;
+    clearBackgroundChecks();
     switchingCollection = event === 'CurrentSceneCollectionChanging';
     collection = switchingCollection ? '' : data.sceneCollectionName;
     program = '';
@@ -165,7 +254,9 @@ obs.onEvent = (event, data) => {
     prepared = null;
     resetMonitors();
     clearDesk();
+    if (!switchingCollection) queueAllBackgroundChecks();
   }
+  if (event === 'SceneItemListReindexed' || event === 'SceneItemCreated') handleBackgroundOrderEvent(event, data);
   if (event === 'CurrentProgramSceneChanged' && !switchingCollection) { setProgram(data.sceneName); invalidateDesk(); }
   if (event === 'CurrentPreviewSceneChanged' && !switchingCollection) {
     desk.previewScene = data.sceneName;
@@ -452,6 +543,8 @@ async function prepareShot(body) {
   if (current === sceneName) throw new Error('準備したシーンがOBS側で送出されました。もう一度プレビューしてください');
   await obs.batch(layoutCommands);
   guard(expected);
+  await enforceBackgroundBottom(sceneName, background.record, expected, true);
+  guard(expected);
   if (background.record) profile.backgroundItems[sceneName] = background.record;
   else delete profile.backgroundItems[sceneName];
   await saveProfiles();
@@ -489,6 +582,9 @@ async function takeShot({ id, sceneName }) {
   }
   if (!target || live === target || (id && (!shot || id !== shot.id || shot.sceneName !== target))) {
     throw new Error('先に送出するシーンをプレビューしてください');
+  }
+  if (profile.banks.includes(target)) {
+    await enforceBackgroundBottom(target, profile.backgroundItems?.[target], expected, true);
   }
   const { studioModeEnabled } = await obs.call('GetStudioModeEnabled');
   guard(expected);
@@ -689,6 +785,7 @@ async function establishObs(number, password) {
     await activeProfile();
     await refreshProgram();
     await refreshDesk(true);
+    queueAllBackgroundChecks();
   } catch (error) {
     obs.disconnect();
     throw error;

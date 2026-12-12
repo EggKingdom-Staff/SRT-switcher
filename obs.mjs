@@ -39,7 +39,7 @@ export class ObsConnection {
         const { op, d } = JSON.parse(data);
         if (op === 0) {
           const auth = d.authentication;
-          const identify = { rpcVersion: 1, eventSubscriptions: 1 | 2 | 4 | 8 | 16 | 64 | 1024 };
+          const identify = { rpcVersion: 1, eventSubscriptions: 1 | 2 | 4 | 8 | 16 | 64 | 128 | 1024 };
           if (auth) identify.authentication = hash(hash(password + auth.salt) + auth.challenge);
           socket.send(JSON.stringify({ op: 1, d: identify }));
         }
