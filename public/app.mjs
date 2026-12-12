@@ -82,11 +82,23 @@ function renderDesk() {
     el('transition-duration').value = d.transitionDuration || 300;
     transitionDirty = false;
   }
-  const background = el('background-scene');
-  const backgrounds = [...names];
-  if (state.backgroundScene && !backgrounds.includes(state.backgroundScene)) backgrounds.push(state.backgroundScene);
+  const background = el('background-source');
+  const saved = state.backgroundSource || '';
+  const backgrounds = [...(state.backgroundSources || [])];
+  const missingSaved = saved && !backgrounds.includes(saved);
+  if (missingSaved) backgrounds.push(saved);
   selectOptions(background, backgrounds, 'なし / 標準マップ枠');
-  if (!backgroundDirty) background.value = state.backgroundScene || '';
+  if (saved) {
+    const option = Array.from(background.options).find((entry) => entry.value === saved);
+    if (option) {
+      option.textContent = missingSaved ? saved + (state.backgroundLegacy ? '（従来のシーン背景）' : '（現在見つからないソース）') : saved;
+      option.disabled = !!missingSaved;
+    }
+  }
+  if (!backgroundDirty) background.value = saved;
+  el('background-help').textContent = state.backgroundLegacy
+    ? '以前のシーン背景を維持しています。新しいOBSソースを選んで保存すると切り替わります。'
+    : '既存ソースを全レイアウトの最背面に配置。次のプレビューから適用します。';
   el('studio-toggle').textContent = d.studioModeEnabled ? 'スタジオモード ON' : 'スタジオモード OFF';
   el('studio-toggle').setAttribute('aria-pressed', String(!!d.studioModeEnabled));
   el('stream-status').textContent = d.streaming ? 'LIVE' : 'OFFLINE';
@@ -159,7 +171,7 @@ function renderButtons() {
   el('prepare').disabled = !ready || !complete || new Set(selected).size !== selected.length;
   const d = desk();
   const staleBackground = (state.banks || []).includes(d.previewScene) &&
-    ((state.bankBackgrounds || {})[d.previewScene] || '') !== (state.backgroundScene || '');
+    ((state.bankBackgrounds || {})[d.previewScene] || '') !== (state.backgroundSource || '');
   el('take').disabled = !ready || !d.studioModeEnabled || !d.previewScene || d.previewScene === state.program || staleBackground;
   el('take').title = staleBackground ? '共通背景が変更されています。試合をプレビューし直してください' : '';
   el('main-prepare').disabled = !ready || !mainSelection || mainSelection === state.program;
@@ -167,8 +179,8 @@ function renderButtons() {
   el('transition-duration').disabled = !ready || (!transitionDirty && d.transitionFixed);
   el('apply-transition').disabled = !ready || !el('transition-select').value;
   el('studio-toggle').disabled = !ready;
-  el('background-scene').disabled = !ready;
-  el('apply-background').disabled = !ready || el('background-scene').value === (state.backgroundScene || '');
+  el('background-source').disabled = !ready;
+  el('apply-background').disabled = !ready || el('background-source').value === (state.backgroundSource || '');
   el('stream-toggle').disabled = !ready;
   el('record-toggle').disabled = !ready;
   el('record-pause').disabled = !ready || !d.recording;
@@ -415,7 +427,7 @@ el('open-input').addEventListener('click', async () => {
     inputForm.reset();
     fields.existing.replaceChildren(new Option('OBSソースを選択', ''));
     for (const { inputName } of inputs) {
-      if (!state.cameras.some(({ sourceName }) => sourceName === inputName)) {
+      if (inputName !== state.backgroundSource && !state.cameras.some(({ sourceName }) => sourceName === inputName)) {
         fields.existing.append(new Option(inputName, inputName));
       }
     }
@@ -540,10 +552,10 @@ el('take').addEventListener('click', () => {
     sceneName: target, id: state.prepared?.sceneName === target ? state.prepared.id : undefined,
   }, { success: 'OBSの送出画面を切り替えました' });
 });
-el('background-scene').addEventListener('change', () => { backgroundDirty = true; renderButtons(); });
+el('background-source').addEventListener('change', () => { backgroundDirty = true; renderButtons(); });
 el('apply-background').addEventListener('click', async () => {
-  const value = el('background-scene').value;
-  if (await run('background', { sceneName: value }, { success: '共通背景を保存しました。次のプレビューから適用されます' })) {
+  const value = el('background-source').value;
+  if (await run('background', { sourceName: value }, { success: '共通背景を保存しました。次のプレビューから適用されます' })) {
     backgroundDirty = false;
     renderDesk(); renderButtons();
   }

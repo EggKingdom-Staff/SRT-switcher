@@ -86,10 +86,10 @@
       </section>
       <section id="match-page" class="controls" aria-label="試合切り替え操作" hidden>
         <div class="background-config">
-          <label for="background-scene">共通背景（OBSシーン）</label>
-          <select id="background-scene" disabled><option value="">なし / 標準マップ枠</option></select>
+          <label for="background-source">共通背景（OBSソース）</label>
+          <select id="background-source" disabled><option value="">なし / 標準マップ枠</option></select>
           <button type="button" id="apply-background" disabled>背景を保存</button>
-          <p class="help">全レイアウトの最背面に配置。次のプレビューから適用します。</p>
+          <p class="help" id="background-help">既存ソースを全レイアウトの最背面に配置。次のプレビューから適用します。</p>
         </div>
         <div class="section-head"><h2>レイアウト</h2></div>
         <div id="layout-list" class="layouts"></div>

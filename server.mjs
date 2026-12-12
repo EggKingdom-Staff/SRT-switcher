@@ -43,7 +43,14 @@ async function saveProfiles() {
   await writeFile(temporary, JSON.stringify({ collections: Object.fromEntries(profiles) }, null, 2), { mode: 0o600 });
   await rename(temporary, configPath);
 }
-const blankProfile = () => ({ cameras: [], banks: [], managedNames: [], backgroundScene: '', backgroundItems: {} });
+const blankProfile = () => ({ cameras: [], banks: [], managedNames: [], backgroundSource: '', backgroundItems: {} });
+// Preserve a previous scene-based background until an operator selects a new source.
+const backgroundName = (profile) => profile?.backgroundSource ?? profile?.backgroundScene ?? '';
+const legacyBackground = (profile) => !!profile?.backgroundScene && !Object.hasOwn(profile, 'backgroundSource');
+function eligibleBackgroundInput(input, profile) {
+  return !!input?.inputName && input.inputName !== profile?.mapFrameName &&
+    !(profile?.cameras || []).some((camera) => camera.sourceName === input.inputName);
+}
 const obs = new ObsConnection();
 let collection = '';
 let switchingCollection = false;
@@ -56,7 +63,7 @@ const backgroundChecks = new Map();
 let screenshots = { key: '', task: null, time: 0 };
 let reconnectPlan = null;
 let reconnectTimer;
-const blankDesk = () => ({ scenes: [], previewScene: '', studioModeEnabled: false,
+const blankDesk = () => ({ scenes: [], inputs: [], previewScene: '', studioModeEnabled: false,
   transitions: [], transitionName: '', transitionDuration: 0, transitionFixed: false,
   streaming: false, recording: false, recordPaused: false });
 let desk = blankDesk();
@@ -72,14 +79,15 @@ async function refreshDesk(force = false) {
   const expected = session;
   const epoch = ++deskEpoch;
   const task = (async () => {
-    const [sceneData, studio, transitions, current, stream, record] = await obs.batch([
+    const [sceneData, studio, transitions, current, stream, record, { inputs }] = await obs.batch([
       ['GetSceneList'], ['GetStudioModeEnabled'], ['GetSceneTransitionList'],
-      ['GetCurrentSceneTransition'], ['GetStreamStatus'], ['GetRecordStatus'],
+      ['GetCurrentSceneTransition'], ['GetStreamStatus'], ['GetRecordStatus'], ['GetInputList'],
     ]);
     guard(expected);
     if (epoch !== deskEpoch) return;
     const previewScene = studio.studioModeEnabled ? (sceneData.currentPreviewSceneName || '') : '';
     desk = { scenes: sceneData.scenes.map(({ sceneName }) => sceneName).reverse(),
+      inputs: inputs.map(({ inputName, inputKind }) => ({ inputName, inputKind })),
       previewScene, studioModeEnabled: studio.studioModeEnabled,
       transitions: transitions.transitions.map(({ transitionName }) => transitionName),
       transitionName: current.transitionName || transitions.currentSceneTransitionName || '',
@@ -270,7 +278,8 @@ obs.onEvent = (event, data) => {
     invalidateDesk();
   }
   if (['SceneListChanged', 'SceneNameChanged', 'CurrentSceneTransitionChanged',
-    'CurrentSceneTransitionDurationChanged', 'StreamStateChanged', 'RecordStateChanged'].includes(event)) invalidateDesk();
+    'CurrentSceneTransitionDurationChanged', 'StreamStateChanged', 'RecordStateChanged',
+    'InputCreated', 'InputRemoved', 'InputNameChanged'].includes(event)) invalidateDesk();
 };
 
 function available() {
@@ -307,7 +316,8 @@ function status() {
     connected: obs.ready, switchingCollection, collection, program, programShot, prepared,
     remoteObs, defaultObsPort, reconnecting: !!reconnectPlan && !obs.ready,
     cameras: profile?.cameras ?? [], banks: profile?.banks ?? [],
-    backgroundScene: profile?.backgroundScene ?? '',
+    backgroundSource: backgroundName(profile), backgroundLegacy: legacyBackground(profile),
+    backgroundSources: desk.inputs.filter((input) => eligibleBackgroundInput(input, profile)).map(({ inputName }) => inputName),
     bankBackgrounds: Object.fromEntries(Object.entries(profile?.backgroundItems || {}).map(([name, value]) => [name, value.name])), desk,
   };
 }
@@ -392,8 +402,8 @@ async function ensureMapFrame(profile, sceneName, sceneItems, expected) {
   guard(expected);
   return created.sceneItemId;
 }
-// A scene used as a background must not contain either generated bank, even through nested groups/scenes.
-async function validateBackground(name, profile, expected, sceneList) {
+// Only retained legacy scene backgrounds need recursive cycle checks.
+async function validateLegacyBackground(name, profile, expected, sceneList) {
   if (!name) return;
   if (!sceneList.some((scene) => scene.sceneName === name)) throw new Error('背景に使うOBSシーンが見つかりません');
   const seen = new Set();
@@ -412,16 +422,23 @@ async function validateBackground(name, profile, expected, sceneList) {
   }
   await walk(name);
 }
-async function selectBackground({ sceneName }) {
+function validateBackgroundSource(name, profile, inputs) {
+  if (!name) return;
+  const source = inputs.find(({ inputName }) => inputName === name);
+  if (!source) throw new Error('背景に使うOBSソースが見つかりません。既存ソースを選択してください');
+  if (!eligibleBackgroundInput(source, profile)) throw new Error('登録済みの観戦映像や標準マップ枠は背景に設定できません。別のOBSソースを選択してください');
+}
+async function selectBackground({ sourceName }) {
   const expected = session;
   const profile = await activeProfile();
-  if (typeof sceneName !== 'string' || sceneName.length > 256) throw new Error('背景シーンを選択してください');
-  const { scenes } = await obs.call('GetSceneList');
+  if (typeof sourceName !== 'string' || sourceName.length > 256) throw new Error('背景ソースを選択してください');
+  const { inputs } = await obs.call('GetInputList');
   guard(expected);
-  await validateBackground(sceneName, profile, expected, scenes);
-  if ((profile.backgroundScene || '') !== sceneName) {
-    profile.backgroundScene = sceneName;
-    // Current Program remains untouched; the new background is applied to the next prepared bank.
+  validateBackgroundSource(sourceName, profile, inputs);
+  if (backgroundName(profile) !== sourceName || legacyBackground(profile)) {
+    profile.backgroundSource = sourceName;
+    delete profile.backgroundScene;
+    // The current Program keeps its old background until the next prepared bank is taken.
     if (prepared?.type !== 'main') prepared = null;
     await saveProfiles();
     resetMonitors();
@@ -430,7 +447,7 @@ async function selectBackground({ sceneName }) {
   return status();
 }
 async function backgroundLayer(profile, sceneName, sceneItems, expected) {
-  const name = profile.backgroundScene || '';
+  const name = backgroundName(profile);
   profile.backgroundItems ||= {};
   const previous = profile.backgroundItems[sceneName];
   const existing = previous && sceneItems.find((item) => item.sceneItemId === previous.id && item.sourceName === previous.name);
@@ -473,7 +490,8 @@ async function prepareShot(body) {
     throw new Error('登録した映像がOBSにありません。入力設定を確認してください');
   }
   await ensureBanks(profile, scenes, expected);
-  await validateBackground(profile.backgroundScene || '', profile, expected, scenes);
+  if (legacyBackground(profile)) await validateLegacyBackground(backgroundName(profile), profile, expected, scenes);
+  else validateBackgroundSource(backgroundName(profile), profile, inputs);
   const live = await idleProgram(expected);
   guard(expected);
   const sceneName = profile.banks.find((bank) => bank !== live);
@@ -552,7 +570,7 @@ async function prepareShot(body) {
   await previewSceneInObs(sceneName, expected);
   guard(expected);
   if (program === sceneName) throw new Error('OBSで送出先が変わりました。もう一度プレビューしてください');
-  prepared = { id: randomUUID(), type: 'match', sceneName, layout: body.layout, mapFit, backgroundScene: profile.backgroundScene || '', labels: sources.map((source) => source.label), sources: body.sources };
+  prepared = { id: randomUUID(), type: 'match', sceneName, layout: body.layout, mapFit, backgroundSource: backgroundName(profile), labels: sources.map((source) => source.label), sources: body.sources };
   return status();
 }
 
@@ -577,7 +595,7 @@ async function takeShot({ id, sceneName }) {
   const target = sceneName || shot?.sceneName;
   const profile = await activeProfile();
   guard(expected);
-  if (profile.banks.includes(target) && (profile.backgroundItems?.[target]?.name || '') !== (profile.backgroundScene || '')) {
+  if (profile.banks.includes(target) && (profile.backgroundItems?.[target]?.name || '') !== backgroundName(profile)) {
     throw new Error('共通背景が変更されています。試合をプレビューし直してください');
   }
   if (!target || live === target || (id && (!shot || id !== shot.id || shot.sceneName !== target))) {
@@ -690,6 +708,7 @@ async function registerCamera(body) {
   const label = cleanName(body.label);
   const sourceName = cleanName(body.sourceName);
   if (sourceName === profile.mapFrameName) throw new Error('別のOBSソースを選んでください');
+  if (sourceName === backgroundName(profile)) throw new Error('このOBSソースは共通背景に設定されています。別の映像ソースを選んでください');
   if (profile.cameras.some((camera) => camera.sourceName === sourceName)) throw new Error('このOBSソースは登録済みです');
   const { inputs } = await obs.call('GetInputList');
   guard(expected);
@@ -727,6 +746,7 @@ async function registerCamera(body) {
   }
   const camera = { id: randomUUID(), label, sourceName };
   profile.cameras.push(camera);
+  invalidateDesk();
   if (!profile.managedNames.includes(sourceName)) profile.managedNames.push(sourceName);
   await saveProfiles();
   guard(expected);
