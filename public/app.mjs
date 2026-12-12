@@ -181,6 +181,10 @@ function renderButtons() {
   el('studio-toggle').disabled = !ready;
   el('background-source').disabled = !ready;
   el('apply-background').disabled = !ready || el('background-source').value === (state.backgroundSource || '');
+  const mediaBackground = !state.backgroundLegacy && (d.inputs || []).some(({ inputName, inputKind }) =>
+    inputName === state.backgroundSource && inputKind === 'ffmpeg_source');
+  el('background-restart').hidden = !mediaBackground;
+  el('background-restart').disabled = !ready || !mediaBackground || el('background-source').value !== state.backgroundSource;
   el('stream-toggle').disabled = !ready;
   el('record-toggle').disabled = !ready;
   el('record-pause').disabled = !ready || !d.recording;
@@ -558,6 +562,11 @@ el('apply-background').addEventListener('click', async () => {
   if (await run('background', { sourceName: value }, { success: '共通背景を保存しました。次のプレビューから適用されます' })) {
     backgroundDirty = false;
     renderDesk(); renderButtons();
+  }
+});
+el('background-restart').addEventListener('click', () => {
+  if (confirm('保存済みの背景動画を最初から再生しますか？ 同じOBSソースを使用している他のシーンにも反映されます。')) {
+    run('background-restart', {}, { success: '背景動画のループ再生を開始しました' });
   }
 });
 for (const id of ['transition-select', 'transition-duration']) el(id).addEventListener('input', () => {

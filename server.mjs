@@ -446,6 +446,57 @@ async function selectBackground({ sourceName }) {
   await refreshDesk(true);
   return status();
 }
+// A shared local-video background must keep playing when the A/B bank is
+// inactive or merely in Studio Preview. Never change network/SRT source settings.
+async function configureBackgroundMedia(input, expected) {
+  if (input?.inputKind !== 'ffmpeg_source') return false;
+  const { inputName } = input;
+  const { inputSettings } = await obs.call('GetInputSettings', { inputName });
+  guard(expected);
+  if (inputSettings.is_local_file === false ||
+      typeof inputSettings.local_file !== 'string' || !inputSettings.local_file.trim()) return false;
+  const desired = { looping: true, restart_on_activate: false, close_when_inactive: false };
+  const changes = Object.fromEntries(Object.entries(desired).filter(([key, value]) => inputSettings[key] !== value));
+  if (Object.keys(changes).length) {
+    await obs.call('SetInputSettings', { inputName, inputSettings: changes, overlay: true });
+    guard(expected);
+  }
+  return true;
+}
+const runningMediaStates = new Set(['OBS_MEDIA_STATE_PLAYING', 'OBS_MEDIA_STATE_OPENING', 'OBS_MEDIA_STATE_BUFFERING']);
+async function ensureBackgroundPlayback(inputName, expected, restart = false) {
+  const { mediaState } = await obs.call('GetMediaInputStatus', { inputName });
+  guard(expected);
+  if (!restart && runningMediaStates.has(mediaState)) return;
+  const mediaAction = !restart && mediaState === 'OBS_MEDIA_STATE_PAUSED'
+    ? 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY' : 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART';
+  await obs.call('TriggerMediaInputAction', { inputName, mediaAction });
+  guard(expected);
+  // OBS can change media state asynchronously just after a restart.
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const result = await obs.call('GetMediaInputStatus', { inputName });
+    guard(expected);
+    if (runningMediaStates.has(result.mediaState)) return;
+    if (attempt < 4) await new Promise((resolve) => setTimeout(resolve, 100));
+    guard(expected);
+  }
+  throw new Error('背景動画を再生できません。OBSで動画ファイルが開けるか確認してください');
+}
+async function restartBackgroundMedia() {
+  const expected = session;
+  const profile = await activeProfile();
+  const name = backgroundName(profile);
+  const { inputs } = await obs.call('GetInputList');
+  guard(expected);
+  if (!name || legacyBackground(profile)) throw new Error('動画のOBSメディアソースを背景として保存してください');
+  validateBackgroundSource(name, profile, inputs);
+  const input = inputs.find(({ inputName }) => inputName === name);
+  if (!(await configureBackgroundMedia(input, expected))) throw new Error('再起動できるのはローカル動画のメディアソースです');
+  await ensureBackgroundPlayback(name, expected, true);
+  resetMonitors();
+  return status();
+}
+
 async function backgroundLayer(profile, sceneName, sceneItems, expected) {
   const name = backgroundName(profile);
   profile.backgroundItems ||= {};
@@ -563,8 +614,14 @@ async function prepareShot(body) {
   guard(expected);
   await enforceBackgroundBottom(sceneName, background.record, expected, true);
   guard(expected);
-  if (background.record) profile.backgroundItems[sceneName] = background.record;
-  else delete profile.backgroundItems[sceneName];
+  if (background.record) {
+    const input = inputs.find(({ inputName }) => inputName === background.record.name);
+    if (!legacyBackground(profile) && await configureBackgroundMedia(input, expected)) {
+      background.record.localMedia = true;
+      await ensureBackgroundPlayback(background.record.name, expected);
+    }
+    profile.backgroundItems[sceneName] = background.record;
+  } else delete profile.backgroundItems[sceneName];
   await saveProfiles();
   guard(expected);
   await previewSceneInObs(sceneName, expected);
@@ -602,7 +659,9 @@ async function takeShot({ id, sceneName }) {
     throw new Error('先に送出するシーンをプレビューしてください');
   }
   if (profile.banks.includes(target)) {
-    await enforceBackgroundBottom(target, profile.backgroundItems?.[target], expected, true);
+    const background = profile.backgroundItems?.[target];
+    await enforceBackgroundBottom(target, background, expected, true);
+    if (background?.localMedia) await ensureBackgroundPlayback(background.name, expected);
   }
   const { studioModeEnabled } = await obs.call('GetStudioModeEnabled');
   guard(expected);
@@ -833,6 +892,7 @@ const actions = new Map([
   ['/api/take', takeShot],
   ['/api/main-preview', prepareMain],
   ['/api/background', selectBackground],
+  ['/api/background-restart', restartBackgroundMedia],
   ['/api/obs-control', controlObs],
   ['/api/audio', audioControl],
   ['/api/sync', async ({ changes }) => {

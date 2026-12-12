@@ -184,3 +184,5 @@ dialog footer { justify-content: flex-end; }
   .desk-bar { gap: 6px; }
   .desk-bar #take { flex: 1; }
 }
+
+.background-media-action { grid-column: 1 / -1; justify-self: start; font-size: 12px; }
