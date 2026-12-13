@@ -1,0 +1,9 @@
+{
+  "name": "egk-srt-switcher",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.15.0" },
+  "dependencies": { "ws": "8.23.2" },
+  "scripts": { "start": "node server.mjs", "test": "node --test tests/*.test.mjs" }
+}

@@ -186,3 +186,22 @@ dialog footer { justify-content: flex-end; }
 }
 
 .background-media-action { grid-column: 1 / -1; justify-self: start; font-size: 12px; }
+
+.ocs-page { margin-top: 0; display: grid; gap: 13px; }
+.ocs-state { color: var(--muted); font-size: 11px; font-weight: 650; overflow-wrap: anywhere; text-align: right; }
+.ocs-state.online { color: var(--green); }
+.ocs-count { font: 700 12px ui-monospace, Consolas, monospace; color: var(--green); }
+.ocs-grid { display: grid; grid-template-columns: minmax(230px,.8fr) minmax(0,1.2fr); gap: 12px; }
+.ocs-panel, .ocs-link-panel { background: #17181b; border: 1px solid var(--line); padding: 12px; display: grid; align-content: start; gap: 9px; min-width: 0; }
+.ocs-steps { display: grid; gap: 8px; }
+.ocs-steps label:not(.checkbox) { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.ocs-preview { position: relative; aspect-ratio: 16/9; background:#090a0c; display:grid; place-items:center; overflow:hidden; border:1px solid var(--line); color:var(--muted); font-size:12px; }
+.ocs-preview video { width:100%;height:100%;object-fit:contain;display:block; }
+.ocs-link-row { display:flex; gap:8px; align-items:stretch; }
+.ocs-link-row input { min-width:0; flex:1; font-size:12px; }
+.ocs-actions { display:flex; gap:6px; flex-wrap:wrap; }
+dialog textarea { font:12px ui-monospace,Consolas,monospace;color:inherit;background:#151619;border:1px solid #44464e;border-radius:4px;padding:8px;resize:vertical;width:100%; }
+@media (max-width:680px) {
+  .page-nav { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .ocs-grid { grid-template-columns:minmax(0,1fr); }
+}

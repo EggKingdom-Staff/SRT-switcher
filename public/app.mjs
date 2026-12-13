@@ -1,5 +1,6 @@
 import { layouts } from './layouts.mjs';
 import { delaysForFrames, maxDelayMs } from './sync-values.mjs';
+import { CasterPublisher } from './ocs-publisher.mjs';
 
 const el = (id) => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
@@ -15,6 +16,13 @@ let transitionDirty = false;
 let backgroundDirty = false;
 let audioState = null;
 let audioLoading = false;
+let casterLocal = {active:false,starting:false,text:'停止中',stream:null,audio:false,connected:0};
+let casterSettings = null;
+let casterSettingsLoading = false;
+const publisher = new CasterPublisher(() => api('ocs-token',{}), (next) => {
+  casterLocal = next;
+  renderCaster();
+});
 const desk = () => state.desk || {};
 const mainScenes = () => (desk().scenes || []).filter((name) => !(state.banks || []).includes(name));
 const actualPreviewKey = () => state.prepared && state.prepared.sceneName === desk().previewScene ? state.prepared.id : (desk().previewScene || '');
@@ -32,17 +40,24 @@ function setPage(value) {
   page = value;
   el('nav-main').setAttribute('aria-pressed', String(page === 'main'));
   el('nav-match').setAttribute('aria-pressed', String(page === 'match'));
+  el('nav-ocs').setAttribute('aria-pressed', String(page === 'ocs'));
   el('main-page').hidden = page !== 'main';
   el('match-page').hidden = page !== 'match';
+  el('ocs-page').hidden = page !== 'ocs';
+  el('ocs-sidebar').hidden = page !== 'ocs';
+  el('main-monitors').hidden = page === 'ocs';
+  el('desk-controls').hidden = page === 'ocs';
   el('main-sidebar').hidden = page !== 'main';
   el('match-sidebar').hidden = page !== 'match';
   renderDesk();
   renderMonitors();
   renderButtons();
   if (page === 'main' && state.connected) refreshAudioList();
+  if (page === 'ocs') loadCasterSettings();
 }
 el('nav-main').addEventListener('click', () => setPage('main'));
 el('nav-match').addEventListener('click', () => setPage('match'));
+el('nav-ocs').addEventListener('click', () => setPage('ocs'));
 function renderDesk() {
   const d = desk();
   const names = mainScenes();
@@ -109,6 +124,74 @@ function renderDesk() {
   el('record-toggle').textContent = d.recording ? '録画停止' : '録画開始';
   el('record-pause').textContent = d.recordPaused ? '録画再開' : '一時停止';
 }
+
+function renderCaster() {
+  const remote = state.caster || {};
+  const local = casterLocal;
+  const sharing = local.active || local.starting;
+  const anotherPublisher = remote.online && !sharing;
+  el('ocs-count').textContent = (remote.viewers || 0) + ' / ' + (remote.maxViewers || 6) + ' VIEWERS';
+  el('ocs-viewer-status').textContent = (remote.viewers || 0) + ' / ' + (remote.maxViewers || 6) + ' 視聴者・映像接続 ' + (remote.connectedViewers || 0);
+  el('ocs-server-state').textContent = remote.online ? '● ONLINE' : '○ OFFLINE';
+  el('ocs-server-state').classList.toggle('online',!!remote.online);
+  el('ocs-local-state').textContent = anotherPublisher ? '別の配信PCが共有中' : local.text;
+  el('ocs-local-state').classList.toggle('online',local.active);
+  el('ocs-projector').disabled = !state.connected || !!state.switchingCollection || busy;
+  el('ocs-start').disabled = sharing || anotherPublisher || busy || !remote.publicUrl;
+  el('ocs-stop').disabled = !sharing;
+  el('ocs-quality').disabled = sharing;
+  el('ocs-audio').disabled = sharing;
+  el('ocs-audio-status').textContent = local.stream ? (local.audio ? '音声：取得済み' : '音声：取得なし（映像のみ）') : '音声：未取得';
+  const preview = el('ocs-preview-video');
+  if (preview.srcObject !== local.stream) {
+    preview.srcObject = local.stream;
+    if (local.stream) preview.play().catch(()=>{});
+  }
+  preview.hidden = !local.stream;
+  el('ocs-preview-empty').hidden = !!local.stream;
+  const link = casterSettings?.watchUrl || '';
+  if (el('ocs-link').value !== link) el('ocs-link').value = link;
+  for (const id of ['ocs-copy','ocs-open','ocs-rotate']) el(id).disabled = !link || busy || casterSettingsLoading;
+  el('ocs-config-open').disabled = busy || casterSettingsLoading;
+}
+async function loadCasterSettings(){
+  if(casterSettingsLoading)return;
+  casterSettingsLoading=true;renderCaster();
+  try{
+    casterSettings=await api('ocs-settings');
+    el('ocs-link-note').textContent = casterSettings.watchUrl.startsWith('https://') ? 'このリンクを実況・解説者へ共有してください。' : 'このリンクはローカル用です。外部視聴にはHTTPS公開設定が必要です。';
+  }catch(error){el('ocs-link-note').textContent=error.message;}
+  finally{casterSettingsLoading=false;renderCaster();}
+}
+el('ocs-projector').addEventListener('click',()=>run('ocs-projector',{}, {success:'OBSのPROGRAMプロジェクターを開きました。配信PCで画面共有を開始してください'}));
+el('ocs-start').addEventListener('click',async()=>{
+  try{await publisher.start(el('ocs-quality').value,el('ocs-audio').checked);}
+  catch(error){if(error.name!=='NotAllowedError')note(error.message,true);}
+});
+el('ocs-stop').addEventListener('click',()=>publisher.stop('共有を終了しました'));
+el('ocs-copy').addEventListener('click',async()=>{
+  const field=el('ocs-link');
+  try{await navigator.clipboard.writeText(field.value);el('ocs-link-note').textContent='視聴リンクをコピーしました';}
+  catch{field.focus();field.select();el('ocs-link-note').textContent='選択したリンクをコピーしてください';}
+});
+el('ocs-open').addEventListener('click',()=>{if(casterSettings?.watchUrl)window.open(casterSettings.watchUrl,'_blank','noopener,noreferrer');});
+el('ocs-rotate').addEventListener('click',async()=>{
+  if(!confirm('視聴リンクを再発行しますか？ 古いリンクは無効になり、視聴中の実況者は切断されます。'))return;
+  if(await run('ocs-rotate',{}, {success:'視聴リンクを再発行しました'})){casterSettings=null;await loadCasterSettings();}
+});
+el('ocs-config-open').addEventListener('click',async()=>{
+  await loadCasterSettings();
+  if(!casterSettings)return;
+  el('ocs-ice').value=JSON.stringify(casterSettings.iceServers,null,2);
+  el('ocs-config-error').textContent='';el('ocs-config-dialog').showModal();
+});
+el('ocs-config-form').addEventListener('submit',async(event)=>{
+  event.preventDefault();let iceServers;
+  try{iceServers=JSON.parse(el('ocs-ice').value);}catch{el('ocs-config-error').textContent='JSONの形式を確認してください';return;}
+  if(await run('ocs-config',{iceServers},{success:'ICE設定を保存しました。共有を終了して再開してください',errorTarget:el('ocs-config-error'),dialog:el('ocs-config-dialog')}))await loadCasterSettings();
+});
+el('ocs-config-dialog').addEventListener('close',()=>{el('ocs-ice').value='';});
+window.addEventListener('beforeunload',()=>publisher.stop());
 
 async function api(path, data) {
   const options = { headers: { 'X-EGK-Switcher': '1' } };
@@ -192,6 +275,7 @@ function renderButtons() {
   el('audio-source').disabled = !ready || audioLoading;
   for (const id of ['audio-volume', 'audio-mute', 'audio-apply']) el(id).disabled = !ready || audioLoading || !audioState;
   for (const button of el('main-scenes').querySelectorAll('button')) button.disabled = !ready;
+  renderCaster();
   el('disconnect').disabled = (!state.connected && !state.reconnecting) || busy;
 }
 function svgNode(tag, attrs) {
@@ -642,7 +726,7 @@ el('audio-volume').addEventListener('input', () => { el('audio-db').textContent 
 el('audio-mute').addEventListener('click', () => { if (audioState) updateAudio({ muted: !audioState.muted }); });
 el('audio-apply').addEventListener('click', () => { if (audioState) updateAudio({ volumeDb: el('audio-volume').valueAsNumber }); });
 document.addEventListener('keydown', (event) => {
-  if (event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+  if (page === 'ocs' || event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
       document.querySelector('dialog[open]') || event.target.closest('input,select,textarea,[contenteditable]')) return;
   const enter = event.key === 'Enter' && !event.target.closest('button,a');
   const button = event.key.toLowerCase() === 'p' ? el(page === 'match' ? 'prepare' : 'main-prepare') : enter ? el('take') : null;
@@ -666,7 +750,7 @@ async function poll() {
     const next = await api('state');
     if (before !== revision) return;
     storeState(next);
-    if (!next.connected || (!next.program && !next.desk?.previewScene)) return;
+    if (page === 'ocs' || !next.connected || (!next.program && !next.desk?.previewScene)) return;
     const frames = await api('monitors');
     if (before !== revision) return;
     if (frames.programScene === state.program) showFrame('live-image', frames.live, state.program);

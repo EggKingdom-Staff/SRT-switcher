@@ -22,6 +22,7 @@
         <span class="nav-caption">CONTROL</span>
         <button type="button" id="nav-main" class="nav-button" aria-pressed="true"><span>01</span> メイン</button>
         <button type="button" id="nav-match" class="nav-button" aria-pressed="false"><span>02</span> 試合</button>
+        <button type="button" id="nav-ocs" class="nav-button" aria-pressed="false"><span>03</span> OCS</button>
       </nav>
       <div id="match-sidebar" hidden>
       <div class="section-head">
@@ -35,9 +36,14 @@
         <span class="nav-caption">OBS CONTROL</span>
         <p>既存のシーン・配信・録画を操作</p>
       </div>
+      <div id="ocs-sidebar" class="sidebar-info" hidden>
+        <span class="nav-caption">CASTER MONITOR</span>
+        <p>実況・解説用の低遅延視聴リンク</p>
+        <p id="ocs-count" class="ocs-count">0 / 6 VIEWERS</p>
+      </div>
     </aside>
     <main>
-      <section class="monitors" aria-label="映像モニター">
+      <section id="main-monitors" class="monitors" aria-label="映像モニター">
         <article class="monitor live">
           <header><h2><i></i>PROGRAM</h2><span id="program-label">送出画面</span></header>
           <div class="screen">
@@ -54,7 +60,7 @@
           </div>
         </article>
       </section>
-      <section class="desk-bar" aria-label="共通の切り替え操作">
+      <section id="desk-controls" class="desk-bar" aria-label="共通の切り替え操作">
         <div class="desk-field"><label for="transition-select">トランジション</label><select id="transition-select" disabled></select></div>
         <div class="desk-field duration-field"><label for="transition-duration">時間 (ms)</label><input id="transition-duration" type="number" min="50" max="20000" value="300" disabled></div>
         <button id="apply-transition" type="button" disabled>適用</button>
@@ -102,10 +108,50 @@
           <button id="prepare" type="button" disabled>プレビューに反映 <kbd>P</kbd></button>
         </div>
       </section>
+      <section id="ocs-page" class="controls ocs-page" aria-label="実況モニター配信" hidden>
+        <div class="section-head"><h2>OCS — 実況・解説モニター</h2><span id="ocs-server-state" class="ocs-state">OFFLINE</span></div>
+        <p class="help">配信PCからOBSの本番画面を共有。実況者は専用リンクを開くだけで視聴できます。</p>
+        <div class="ocs-grid">
+          <div class="ocs-panel">
+            <div class="section-head"><h2>共有設定</h2></div>
+            <div class="ocs-steps">
+              <button id="ocs-projector" type="button" disabled>1　OBS PROGRAMプロジェクターを開く</button>
+              <label for="ocs-quality">画質<select id="ocs-quality"><option value="720p30">1280×720 / 30fps（推奨）</option><option value="1080p30">1920×1080 / 30fps</option><option value="1080p60">1920×1080 / 60fps</option></select></label>
+              <label class="checkbox"><input id="ocs-audio" type="checkbox" checked>共有画面の音声も送る（対応時のみ）</label>
+              <button type="button" id="ocs-start" class="primary" disabled>2　画面共有を開始</button>
+              <button type="button" id="ocs-stop" disabled>共有を終了</button>
+            </div>
+            <p class="help">ブラウザの選択画面でOBSのPROGRAMプロジェクターを選択し、共有中はウィンドウを最小化しないでください。共有する画面と音声を確認し、私的な情報を共有しないようにしてください。</p>
+          </div>
+          <div class="ocs-panel">
+            <div class="section-head"><h2>共有中のモニター</h2><span id="ocs-local-state" class="ocs-state">停止中</span></div>
+            <div class="ocs-preview"><video id="ocs-preview-video" autoplay playsinline muted hidden></video><span id="ocs-preview-empty">共有開始後に表示</span></div>
+            <p id="ocs-audio-status" class="help">音声：未取得</p>
+            <p class="help">本番映像の共有はサイト内のページを切り替えても継続します。このタブを閉じたり再読み込みすると終了します。</p>
+          </div>
+        </div>
+        <div class="ocs-link-panel">
+          <div class="section-head"><h2>実況者用視聴リンク</h2><span id="ocs-viewer-status" class="count">0 / 6 視聴者</span></div>
+          <label for="ocs-link" class="help">リンクを知っている人だけ視聴できます。操作パスワードは不要です。</label>
+          <div class="ocs-link-row"><input type="text" id="ocs-link" readonly placeholder="リンクを取得中" autocomplete="off"><button type="button" id="ocs-copy" disabled>コピー</button></div>
+          <div class="ocs-actions"><button id="ocs-open" type="button" disabled>視聴ページを開く</button><button id="ocs-rotate" type="button" disabled>リンクを再発行</button><button id="ocs-config-open" type="button">ICE / TURN設定</button></div>
+          <p class="help" id="ocs-link-note" aria-live="polite"></p>
+        </div>
+        <p class="help">WebRTCは基本的に配信PCと実況者間で直接映像を送ります。別回線で接続できない場合はTURN設定が必要です。最大6視聴者・共有の上り帯域は人数に応じて増えます。</p>
+      </section>
       <p id="message" class="message" aria-live="polite"></p>
     </main>
   </div>
 
+  <dialog id="ocs-config-dialog">
+    <form id="ocs-config-form">
+      <header><h2>OCS ICE / TURN 設定</h2><button type="button" data-close aria-label="閉じる">×</button></header>
+      <p class="help">別回線でWebRTC接続が成立しない場合、利用可能なTURNサーバーを追加してください。共有を再開すると変更が反映されます。</p>
+      <label>ICEサーバー JSON<textarea id="ocs-ice" rows="8" spellcheck="false" required></textarea></label>
+      <p id="ocs-config-error" class="error" aria-live="polite"></p>
+      <footer><button type="button" data-close>閉じる</button><button type="submit" class="primary">保存</button></footer>
+    </form>
+  </dialog>
   <dialog id="connect-dialog">
     <form id="connect-form">
       <header><h2>OBSに接続</h2><button type="button" data-close aria-label="閉じる">×</button></header>

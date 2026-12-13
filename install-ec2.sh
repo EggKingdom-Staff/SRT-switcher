@@ -65,9 +65,22 @@ if ! runuser -u "$run_user" -- "$node_binary" --version >/dev/null; then
     exit 1
 fi
 
-install -d -m 0755 "$app_dir" "$app_dir/public"
+# Install the locked OCS WebSocket dependency before replacing the running app.
+npm_binary="$(dirname "$node_binary")/npm"
+if [[ ! -x "$npm_binary" ]]; then npm_binary="$(command -v npm || true)"; fi
+if [[ -z "$npm_binary" || ! -x "$npm_binary" ]]; then
+    echo "npm is required to install OCS. Install npm for Node.js 22+ and retry."
+    exit 1
+fi
+dependency_dir="$(mktemp -d)"
+trap 'rm -rf -- "$dependency_dir"' EXIT
+install -m 0644 "$source_dir/package.json" "$source_dir/package-lock.json" "$dependency_dir/"
+PATH="$(dirname "$node_binary"):$PATH" "$npm_binary" ci --prefix "$dependency_dir" --omit=dev --ignore-scripts --no-audit --no-fund
+install -d -m 0755 "$app_dir" "$app_dir/public" "$app_dir/node_modules"
+cp -a "$dependency_dir/node_modules/." "$app_dir/node_modules/"
+install -m 0644 "$source_dir/package.json" "$source_dir/package-lock.json" "$app_dir/"
 install -d -o "$run_user" -g "$run_group" -m 0700 "$data_dir"
-for file in server.mjs obs.mjs sync.mjs; do
+for file in server.mjs obs.mjs sync.mjs ocs.mjs; do
     install -m 0644 "$source_dir/$file" "$app_dir/$file"
 done
 for file in "$source_dir"/public/*; do

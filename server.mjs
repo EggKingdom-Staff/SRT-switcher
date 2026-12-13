@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { ObsConnection } from './obs.mjs';
 import { layouts, obsTransform } from './public/layouts.mjs';
 import { syncInfo, applySync } from './sync.mjs';
+import { CasterRoom } from './ocs.mjs';
 
 if (typeof WebSocket !== 'function') throw new Error('Node.js 22.15 以降を使ってください');
 
@@ -31,6 +32,8 @@ const configPath = process.env.EGK_SWITCHER_CONFIG || join(
   process.env.LOCALAPPDATA || process.env.XDG_CONFIG_HOME || join(homedir(), '.config'),
   'EGK SRT Switcher', 'settings.json',
 );
+const caster = await CasterRoom.open(join(dirname(configPath), 'ocs-caster.json'),
+  process.env.EGK_SWITCHER_PUBLIC_ORIGIN ? new URL(process.env.EGK_SWITCHER_PUBLIC_ORIGIN).origin : origin, allowedOrigins);
 let profiles = new Map();
 try {
   profiles = new Map(Object.entries(JSON.parse(await readFile(configPath, 'utf8')).collections));
@@ -318,6 +321,7 @@ function status() {
     cameras: profile?.cameras ?? [], banks: profile?.banks ?? [],
     backgroundSource: backgroundName(profile), backgroundLegacy: legacyBackground(profile),
     backgroundSources: desk.inputs.filter((input) => eligibleBackgroundInput(input, profile)).map(({ inputName }) => inputName),
+    caster: caster.status(),
     bankBackgrounds: Object.fromEntries(Object.entries(profile?.backgroundItems || {}).map(([name, value]) => [name, value.name])), desk,
   };
 }
@@ -887,6 +891,15 @@ const actions = new Map([
     return status();
   }],
   ['/api/camera', registerCamera],
+  ['/api/ocs-token', () => ({ token: caster.publisherToken() })],
+  ['/api/ocs-rotate', async () => { await caster.rotate(); return status(); }],
+  ['/api/ocs-config', async ({ iceServers }) => { await caster.setIce(iceServers); return status(); }],
+  ['/api/ocs-projector', async () => {
+    const expected = session;
+    guard(expected);
+    await obs.call('OpenVideoMixProjector', { videoMixType: 'OBS_WEBSOCKET_VIDEO_MIX_TYPE_PROGRAM', monitorIndex: -1 });
+    return status();
+  }],
   ['/api/unregister', ({ id }) => unregisterCamera(id)],
   ['/api/preview', prepareShot],
   ['/api/take', takeShot],
@@ -910,6 +923,10 @@ const assets = new Map(await Promise.all([
   ['/layouts.mjs', ['layouts.mjs', 'text/javascript']],
   ['/sync-values.mjs', ['sync-values.mjs', 'text/javascript']],
   ['/map-frame.png', ['map-frame.png', 'image/png']],
+  ['/ocs-publisher.mjs', ['ocs-publisher.mjs', 'text/javascript']],
+  ['/ocs/watch', ['ocs-watch.html', 'text/html']],
+  ['/ocs/watch.js', ['ocs-watch.js', 'text/javascript']],
+  ['/ocs/watch.css', ['ocs-watch.css', 'text/css']],
 ].map(async ([path, [file, mime]]) => [path, { mime, file: await readFile(new URL(`./public/${file}`, import.meta.url)) }])));
 const server = http.createServer(async (request, response) => {
   const reply = (code, data) => {
@@ -924,8 +941,14 @@ const server = http.createServer(async (request, response) => {
   }
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Content-Type-Options', 'nosniff');
-  response.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+  response.setHeader('Referrer-Policy', 'no-referrer');
+  const wsOrigin = requestOrigin.replace(/^http/, 'ws');
+  response.setHeader('Content-Security-Policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self' ${wsOrigin}; frame-ancestors 'none'; form-action 'self'; base-uri 'none'`);
   try {
+    if (path === '/ocs/signal' && request.method === 'GET') {
+      reply(426, { error: 'OCS WebSocket接続が必要です' });
+      return;
+    }
     if (request.method === 'GET' && assets.has(path)) {
       const { mime, file } = assets.get(path);
       response.writeHead(200, { 'Content-Type': mime.startsWith('text/') ? `${mime}; charset=utf-8` : mime });
@@ -945,6 +968,7 @@ const server = http.createServer(async (request, response) => {
         reply(200, status());
         return;
       }
+      if (path === '/api/ocs-settings') { reply(200, caster.settings()); return; }
       if (path === '/api/inputs') {
         available();
         const expected = session;
@@ -983,6 +1007,7 @@ const server = http.createServer(async (request, response) => {
     reply(400, { error: error instanceof SyntaxError ? '入力形式を確認してください' : error.message });
   }
 });
+caster.attach(server);
 server.on('error', (error) => {
   console.error(error.code === 'EADDRINUSE' ? `ポート ${port} は使用中です。 ${origin} を開いてください。` : error.message);
   process.exitCode = 1;

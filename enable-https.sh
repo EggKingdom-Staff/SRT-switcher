@@ -125,6 +125,21 @@ server {
     ssl_protocols TLSv1.2 TLSv1.3;
     auth_basic "EGK SRT Switcher";
     auth_basic_user_file $pass_file;
+    # Only the read-only caster page/assets and token-authenticated signaling are public.
+    location ~ ^/ocs/watch(?:\.js|\.css)?\$ {
+        auth_basic off;
+        proxy_pass http://127.0.0.1:17744;
+        proxy_set_header Host \$host;
+    }
+    location = /ocs/signal {
+        auth_basic off;
+        proxy_pass http://127.0.0.1:17744;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 120s;
+    }
     location / {
         proxy_pass http://127.0.0.1:17744;
         proxy_http_version 1.1;
